@@ -450,8 +450,11 @@ def fraction_heterotypic_overlap(
 
     gdf_all["_area"] = gdf_all.geometry.area.replace(0, np.nan)
 
-    # pick representative polygon per cell: max area across layers
-    rep_idx = gdf_all.groupby("_cell_id")["_area"].idxmax()
+    # pick representative polygon per cell: max area across layers. Cells whose polygons all have
+    # zero area have no representative; idxmax would raise on their all-NaN group (pandas >= 3).
+    has_area = gdf_all["_area"].notna()
+    rep_idx = gdf_all[has_area].groupby("_cell_id")["_area"].idxmax()
+    cells_without_area = pd.Index(gdf_all["_cell_id"].unique()).difference(rep_idx.index)
     # get spatial index for cells in bbox around gdf polygons
     sindex = gdf_all.sindex
 
@@ -535,6 +538,9 @@ def fraction_heterotypic_overlap(
             overlap_area = float(shapely.union_all(inter_geoms).area)
 
         out_rows.append((cid, overlap_area, overlap_area / float(area_i)))
+
+    # cells without any polygon of positive area cannot be scored
+    out_rows.extend((cid, np.nan, np.nan) for cid in cells_without_area)
 
     per_cell_overlap_fraction = pd.DataFrame(
         out_rows, columns=[tables_cell_id_key, "heterotypic_overlap_area", "heterotypic_overlap_fraction"]
