@@ -2171,6 +2171,37 @@ class _PSFacade:
 
     percentage_transcripts_in_compartments.__doc__ = ps.percentage_transcripts_in_compartments.__doc__
 
+    def outside_cell_by_distance(
+        self,
+        distances: float | list[float] | tuple[float, ...] = (0.0, 0.5, 1.0, 2.0, 5.0),
+        genes: str | list[str] | None = None,
+        exclude_gene_prefixes: str | list[str] | tuple[str, ...] | None = DEFAULT_EXCLUDE_GENE_PREFIXES,
+        cell_type_key: str | None = "transferred_cell_type",
+        cell_type_query: str | list[str] | None = None,
+        inplace: bool = True,
+    ):
+        return ps.outside_cell_by_distance(
+            sdata=self._p.sdata,
+            distances=distances,
+            genes=genes,
+            exclude_gene_prefixes=exclude_gene_prefixes,
+            cell_type_key=cell_type_key,
+            cell_type_query=cell_type_query,
+            tables_key=self._p.tables_key,
+            tables_cell_id_key=self._p.tables_cell_id_key,
+            tables_gene_key=self._p.tables_gene_key,
+            shapes_key=self._p.shapes_key,
+            points_key=self._p.points_key,
+            points_cell_id_key=self._p.points_cell_id_key,
+            points_background_id=self._p.points_background_id,
+            points_gene_key=self._p.points_gene_key,
+            points_x_key=self._p.points_x_key,
+            points_y_key=self._p.points_y_key,
+            inplace=inplace,
+        )
+
+    outside_cell_by_distance.__doc__ = ps.outside_cell_by_distance.__doc__
+
     def centroid_offset(
         self,
         genes: str | list[str] = None,

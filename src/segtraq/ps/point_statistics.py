@@ -826,6 +826,171 @@ def distance_to_membrane(
     return mean_df
 
 
+def outside_cell_by_distance(
+    sdata: sd.SpatialData,
+    distances: float | list[float] | tuple[float, ...] = (0.0, 0.5, 1.0, 2.0, 5.0),
+    genes: str | list[str] | None = None,
+    exclude_gene_prefixes: str | list[str] | tuple[str, ...] | None = DEFAULT_EXCLUDE_GENE_PREFIXES,
+    cell_type_key: str = "transferred_cell_type",
+    cell_type_query: str | list[str] | None = None,
+    tables_key: str = "table",
+    tables_cell_id_key: str = "cell_id",
+    tables_gene_key: str | None = None,
+    shapes_key: str = "cell_boundaries",
+    points_key: str = "transcripts",
+    points_cell_id_key: str = "cell_id",
+    points_background_id: str | int | None = "UNASSIGNED",
+    points_gene_key: str = "feature_name",
+    points_x_key: str = "x",
+    points_y_key: str = "y",
+    inplace: bool = True,
+) -> pd.DataFrame:
+    """
+    Compute the percentage of each cell's transcripts that lie further than a distance outside its boundary.
+
+    A transcript can be assigned to a cell and still lie outside its boundary, for two different
+    reasons: the boundary polygon is a simplified or coarse version of the region the method assigned
+    (for example Xenium's simplified masks or Proseg's voxel outlines), so transcripts at the edge fall
+    just outside it, or the method assigned the transcript from further away (for example Proseg, which
+    models transcript diffusion). `perc_outside_cell` in
+    :func:`percentage_transcripts_in_compartments` counts both. This metric separates them by the
+    distance of each assigned transcript to its own cell boundary: edge effects disappear at small
+    distances, assignment from further away remains. The distances are in the units of the
+    coordinates (micrometres for Xenium and Proseg).
+
+    Parameters
+    ----------
+    sdata : SpatialData
+        SpatialData object with the transcripts (`points`), the cell boundaries (`shapes`) and the
+        cell x gene table (`tables`).
+    distances : float or sequence of float, default=(0.0, 0.5, 1.0, 2.0, 5.0)
+        Distances from the cell boundary. For each distance `d`, the percentage of assigned transcripts
+        that lie more than `d` outside the boundary is computed. `0` gives all transcripts outside.
+    genes : str, list[str] or None, default=None
+        Gene(s) to use. If None, all genes except those matching `exclude_gene_prefixes` are used.
+    exclude_gene_prefixes : str, list of str, tuple of str, or None, default=('MT-', 'RPL', 'RPS')
+        Gene prefixes excluded when `genes=None`. Set to None to use all genes.
+    cell_type_key : str, default='transferred_cell_type'
+        Column in `sdata.tables[tables_key].obs` with cell-type labels.
+    cell_type_query : str, list[str] or None, default=None
+        If provided, compute the metric only for cells whose `cell_type_key` matches these label(s).
+    tables_key : str, default='table'
+        Key of the cell x gene table in `sdata.tables`.
+    tables_cell_id_key : str, default='cell_id'
+        Column in `sdata.tables[tables_key].obs` with the cell IDs.
+    tables_gene_key : str or None, default=None
+        Column in `sdata.tables[tables_key].var` with the gene names. If None, `var_names` are used.
+    shapes_key : str, default='cell_boundaries'
+        Key of the cell boundaries in `sdata.shapes`.
+    points_key : str, default='transcripts'
+        Key of the transcripts in `sdata.points`.
+    points_cell_id_key : str, default='cell_id'
+        Column in `sdata.points[points_key]` with the ID of the cell that each transcript is assigned to.
+    points_background_id : str, int or None, default='UNASSIGNED'
+        Cell ID of transcripts that are not assigned to a cell. If None, transcripts with a missing
+        cell ID are unassigned.
+    points_gene_key : str, default='feature_name'
+        Column in `sdata.points[points_key]` with the gene name of each transcript.
+    points_x_key : str, default='x'
+        Column in `sdata.points[points_key]` with the x coordinate of each transcript.
+    points_y_key : str, default='y'
+        Column in `sdata.points[points_key]` with the y coordinate of each transcript.
+    inplace : bool, default=True
+        If True, store the per-cell columns in `sdata.tables[tables_key].obs` and the percentages over
+        all assigned transcripts in `sdata.tables[tables_key].uns` (`perc_outside_cell_gt_<d>um_<feature>`).
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per cell with `num_total_<feature>` and, for each distance `d`,
+        `perc_outside_cell_gt_<d>um_<feature>`, where `<feature>` is `all_genes`, the gene name or
+        `<k>_genes`.
+
+    Notes
+    -----
+    - Invalid boundary polygons are repaired with :func:`shapely.make_valid` before computing distances.
+    - Transcripts whose assigned cell has no boundary are ignored.
+    """
+    import shapely
+
+    T_transcripts = sdata.points[points_key].attrs["transform"]
+    T_shapes = sdata.shapes[shapes_key].attrs["transform"]
+    assert _same_xy_transformations(T_transcripts, T_shapes), (
+        "Cell shapes and transcripts are not aligned. Please ensure they share the same transformation."
+    )
+
+    distances = [float(distances)] if np.isscalar(distances) else [float(d) for d in distances]
+    if any(d < 0 for d in distances):
+        raise ValueError("distances must be >= 0.")
+
+    use_all_genes = genes is None
+    if genes is None:
+        genes = _exclude_genes_by_prefix(
+            _get_genes(sdata.tables[tables_key], tables_gene_key),
+            exclude_gene_prefixes,
+        ).tolist()
+
+    transcript_df = _get_filtered_points_df(
+        sdata=sdata,
+        genes=genes,
+        cell_type_key=cell_type_key,
+        cell_type_query=cell_type_query,
+        tables_key=tables_key,
+        tables_cell_id_key=tables_cell_id_key,
+        tables_gene_key=tables_gene_key,
+        points_key=points_key,
+        points_cell_id_key=points_cell_id_key,
+        points_gene_key=points_gene_key,
+        points_background_id=points_background_id,
+    )
+
+    boundaries = sdata.shapes[shapes_key].geometry
+    boundaries = gpd.GeoSeries(shapely.make_valid(boundaries.values), index=boundaries.index)
+    transcript_df = transcript_df[transcript_df[points_cell_id_key].isin(boundaries.index)]
+    if transcript_df.empty:
+        raise ValueError(
+            "No assigned transcripts match a cell boundary. "
+            "Check that points_cell_id_key matches the cell boundary index."
+        )
+
+    polygons = boundaries.reindex(transcript_df[points_cell_id_key]).values
+    points = shapely.points(transcript_df[points_x_key].to_numpy(), transcript_df[points_y_key].to_numpy())
+    # distance to the polygon is 0 inside or on the boundary and the distance to the boundary outside
+    dist = shapely.distance(polygons, points)
+
+    if use_all_genes:
+        feature = "all_genes"
+    elif isinstance(genes, str):
+        feature = genes
+    else:
+        feature = genes[0] if len(genes) == 1 else f"{len(genes)}_genes"
+
+    def _col(d: float) -> str:
+        return f"perc_outside_cell_gt_{d:g}um_{feature}"
+
+    per_point = pd.DataFrame({points_cell_id_key: transcript_df[points_cell_id_key].to_numpy()})
+    for d in distances:
+        per_point[_col(d)] = dist > d
+
+    grouped = per_point.groupby(points_cell_id_key, observed=True, sort=False)
+    out = (grouped.mean() * 100.0).reset_index()
+    out.insert(1, f"num_total_{feature}", grouped.size().to_numpy())
+    out = out.rename(columns={points_cell_id_key: tables_cell_id_key})
+
+    if inplace:
+        merge_into_obs(
+            sdata=sdata,
+            tables_key=tables_key,
+            df_to_merge=out.drop(columns=[f"num_total_{feature}"]),
+            tables_cell_id_key=tables_cell_id_key,
+            df_cell_id_key=tables_cell_id_key,
+        )
+        for d in distances:
+            sdata.tables[tables_key].uns[_col(d)] = float(100.0 * np.mean(dist > d))
+
+    return out
+
+
 def membrane_distance_skewness(
     sdata: sd.SpatialData,
     genes: str | list[str] | None = None,
